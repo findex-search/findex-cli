@@ -1,13 +1,19 @@
 //! `findex`: the command-line Client.
 //!
-//! - `findex login <server-url> <api-token>`: save the connection (owner-only config file).
-//! - `findex [search] [--sort name|size|date_modified] [--desc] [-n N] WORDS...`: print full paths.
+//! - `findex login <server-url> <user>`: log in with a password (asked, or `FINDEX_PASSWORD`) and
+//!   save the API Token (owner-only config file); `findex login <server-url> <api-token>` saves a
+//!   token made elsewhere. `findex logout` forgets it.
+//! - `findex [search] [--sort name|size|date_modified] [--desc] [-n N] [--bookmark NAME]
+//!   [--filter NAME] WORDS...`: print full paths (a saved Bookmark or Filter narrows the search).
+//! - `findex get [--to DIR] [-n N] WORDS...`: download matching Files from their Devices.
+//! - `findex sources`: Devices and Volumes. `findex bookmarks`, `findex filters`: saved ones.
 //! - `findex aliases install <dir>`: add Tool Aliases `locate`, `plocate`, `mlocate`, `es` to `<dir>`
 //!   (symlinks; copies on Windows). Put `<dir>` first in `PATH` only if findex should answer them.
 //!
 //! Called through a Tool Alias, it accepts that tool's syntax (see `tools`).
 
 mod api;
+mod commands;
 mod tools;
 
 use std::io::Write as _;
@@ -38,14 +44,12 @@ fn native(args: &[String]) -> anyhow::Result<()> {
         .split_first()
         .map_or(("search", &[][..]), |(c, r)| (c.as_str(), r));
     match cmd {
-        "login" => {
-            let [url, token] = rest else {
-                anyhow::bail!("usage: findex login <server-url> <api-token>");
-            };
-            let path = api::Client::save(url, token)?;
-            println!("saved to {}", path.display());
-            Ok(())
-        }
+        "login" => commands::login(rest),
+        "logout" => commands::logout(),
+        "get" => commands::get(rest),
+        "sources" => commands::sources(),
+        "bookmarks" => commands::list("bookmarks"),
+        "filters" => commands::list("filters"),
         "aliases" => {
             let [action, dir] = rest else {
                 anyhow::bail!("usage: findex aliases install <dir>");
@@ -87,6 +91,15 @@ fn search(args: &[String]) -> anyhow::Result<()> {
                     .context("-n needs a number")?;
             }
             "-c" | "--count" => plan.count_only = true,
+            "--bookmark" | "--filter" => {
+                let key = if a == "--bookmark" {
+                    "bookmarks"
+                } else {
+                    "filters"
+                };
+                let name = it.next().with_context(|| format!("{a} needs a name"))?;
+                words.push(commands::saved_query(key, name)?);
+            }
             w => words.push(w.to_owned()),
         }
     }

@@ -80,6 +80,12 @@ impl Client {
 
     /// One search page: `(total, full paths)`.
     pub(crate) fn search(&self, req: &Search) -> anyhow::Result<(u64, Vec<String>)> {
+        let (total, results) = self.search_raw(req)?;
+        Ok((total, results.iter().map(full_path).collect()))
+    }
+
+    /// One search page as the Server sends it: `(total, results)`.
+    pub(crate) fn search_raw(&self, req: &Search) -> anyhow::Result<(u64, Vec<Value>)> {
         let mut resp = ureq::get(&format!("{}/api/v1/search", self.url))
             .header("Authorization", &format!("Bearer {}", self.token))
             .query("q", &req.text)
@@ -94,15 +100,73 @@ impl Client {
             })?;
         let body: Value = serde_json::from_str(&resp.body_mut().read_to_string()?)?;
         let total = body["total"].as_u64().unwrap_or(0);
-        let paths = body["results"]
+        let results = body["results"].as_array().cloned().unwrap_or_default();
+        Ok((total, results))
+    }
+
+    /// `GET /api/v1/<path>` as JSON.
+    pub(crate) fn get_json(&self, path: &str) -> anyhow::Result<Value> {
+        let mut resp = ureq::get(&format!("{}/api/v1/{path}", self.url))
+            .header("Authorization", &format!("Bearer {}", self.token))
+            .call()
+            .map_err(|e| request_error(&e, path))?;
+        Ok(serde_json::from_str(&resp.body_mut().read_to_string()?)?)
+    }
+
+    /// Downloads a Result's File from its Device into `dest`.
+    pub(crate) fn download(&self, result: &Value, dest: &std::path::Path) -> anyhow::Result<u64> {
+        let id: Vec<i64> = result["id"]
             .as_array()
-            .map(|rs| rs.iter().map(full_path).collect())
+            .map(|a| a.iter().filter_map(Value::as_i64).collect())
             .unwrap_or_default();
-        Ok((total, paths))
+        let [d, v, l] = id.as_slice() else {
+            anyhow::bail!("this Result has no id");
+        };
+        let path = format!("entries/{d}/{v}/{l}/content?download=1");
+        let mut resp = ureq::get(&format!("{}/api/v1/{path}", self.url))
+            .header("Authorization", &format!("Bearer {}", self.token))
+            .call()
+            .map_err(|e| request_error(&e, "the file"))?;
+        let mut f = std::fs::File::create(dest)?;
+        Ok(std::io::copy(&mut resp.body_mut().as_reader(), &mut f)?)
+    }
+
+    /// Asks the Server for an API Token with a user name and password, and saves it.
+    pub(crate) fn login(url: &str, user: &str, password: &str) -> anyhow::Result<PathBuf> {
+        let url = url.trim_end_matches('/');
+        let host = std::env::var("HOSTNAME")
+            .or_else(|_| std::env::var("COMPUTERNAME"))
+            .unwrap_or_default();
+        let mut resp = ureq::post(&format!("{url}/api/v1/tokens"))
+            .header("Content-Type", "application/json")
+            .send(serde_json::json!({ "user": user, "password": password, "name": format!("CLI {host}").trim() }).to_string())
+            .map_err(|e| match e {
+                ureq::Error::StatusCode(401) => anyhow::anyhow!("wrong user name or password"),
+                ureq::Error::StatusCode(429) => anyhow::anyhow!("too many logins; try again in an hour"),
+                other => anyhow::anyhow!("login failed: {other}"),
+            })?;
+        let body: Value = serde_json::from_str(&resp.body_mut().read_to_string()?)?;
+        let token = body["token"].as_str().context("the server sent no token")?;
+        Self::save(url, token)
     }
 }
 
-fn full_path(r: &Value) -> String {
+fn request_error(e: &ureq::Error, what: &str) -> anyhow::Error {
+    match e {
+        ureq::Error::StatusCode(401) => {
+            anyhow::anyhow!("the server rejected the API token (401); run `findex login` again")
+        }
+        ureq::Error::StatusCode(403) => anyhow::anyhow!("the server refused {what} (403)"),
+        ureq::Error::StatusCode(404) => anyhow::anyhow!("{what}: not found (404)"),
+        ureq::Error::StatusCode(409) => anyhow::anyhow!(
+            "{what} changed since it was indexed (409); try again after the next sync"
+        ),
+        ureq::Error::StatusCode(503) => anyhow::anyhow!("{what}: its device is offline (503)"),
+        other => anyhow::anyhow!("request for {what} failed: {other}"),
+    }
+}
+
+pub(crate) fn full_path(r: &Value) -> String {
     let parent = r["parent_path"].as_str().unwrap_or_default();
     let name = r["name"].as_str().unwrap_or_default();
     let sep = if parent.contains('\\') { '\\' } else { '/' };
