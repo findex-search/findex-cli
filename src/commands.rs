@@ -196,6 +196,54 @@ pub(crate) fn sources() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `findex properties <device> <volume>`: one Volume's Volume Properties, one `key<TAB>value`
+/// line each in key order, raw values (bytes, °C …) as the Agent reported them; times as Unix ns.
+/// `<volume>` is the Volume id, an Index Root or the Mount Point.
+pub(crate) fn properties(args: &[String]) -> anyhow::Result<()> {
+    let [device, volume] = args else {
+        anyhow::bail!("usage: findex properties <device> <volume id | index root | mount point>");
+    };
+    let v = api::Client::load()?.get_json("sources")?;
+    let dev = v["devices"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|d| d["name"].as_str() == Some(device.as_str()))
+        .ok_or_else(|| anyhow::anyhow!("no Device named {device}"))?;
+    let plain = |s: &str| {
+        s.trim_start_matches(r"\\?\")
+            .trim_end_matches(['/', '\\'])
+            .to_owned()
+    };
+    let want = plain(volume);
+    let vol = dev["volumes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|x| {
+            x["volume_id"]
+                .as_i64()
+                .is_some_and(|id| id.to_string() == *volume)
+                || x["mount_point"].as_str().is_some_and(|m| plain(m) == want)
+                || x["index_roots"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .any(|r| plain(r) == want)
+        })
+        .ok_or_else(|| anyhow::anyhow!("no Volume {volume} on {device}"))?;
+    let mut out = std::io::stdout().lock();
+    for (key, p) in vol["properties"].as_object().into_iter().flatten() {
+        let value = match &p["value"] {
+            Value::String(s) => s.clone(),
+            other => other.to_string(),
+        };
+        writeln!(out, "{key}\t{value}")?;
+    }
+    Ok(())
+}
+
 /// A saved list (`bookmarks` or `filters`), as the other clients store it.
 fn pref(key: &str) -> anyhow::Result<Vec<Value>> {
     Ok(api::Client::load()?

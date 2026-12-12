@@ -6,7 +6,8 @@
 //! - `findex [search] [--sort name|size|date_modified] [--desc] [-n N] [--bookmark NAME]
 //!   [--filter NAME] WORDS...`: print full paths (a saved Bookmark or Filter narrows the search).
 //! - `findex get [--to DIR] [-n N] WORDS...`: download matching Files from their Devices.
-//! - `findex sources`: Devices and Volumes. `findex bookmarks`, `findex filters`: saved ones.
+//! - `findex sources`: Devices and Volumes. `findex properties <device> <volume>`: a Volume's
+//!   Volume Properties. `findex bookmarks`, `findex filters`: saved ones.
 //! - `findex aliases install <dir>`: add Tool Aliases `locate`, `plocate`, `mlocate`, `es` to `<dir>`
 //!   (symlinks; copies on Windows). Put `<dir>` first in `PATH` only if findex should answer them.
 //!
@@ -48,6 +49,7 @@ fn native(args: &[String]) -> anyhow::Result<()> {
         "logout" => commands::logout(),
         "get" => commands::get(rest),
         "sources" => commands::sources(),
+        "properties" => commands::properties(rest),
         "bookmarks" => commands::list("bookmarks"),
         "filters" => commands::list("filters"),
         "aliases" => {
