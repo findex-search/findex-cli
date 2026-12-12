@@ -172,6 +172,8 @@ pub(crate) fn full_path(r: &Value) -> String {
     let sep = if parent.contains('\\') { '\\' } else { '/' };
     if parent.is_empty() {
         name.to_owned()
+    } else if parent.ends_with(['/', '\\']) {
+        format!("{parent}{name}")
     } else {
         format!("{parent}{sep}{name}")
     }
@@ -213,5 +215,11 @@ mod tests {
             full_path(&serde_json::json!({ "parent_path": "/home", "name": "b" })),
             "/home/b"
         );
+        assert_eq!(
+            full_path(&serde_json::json!({ "parent_path": "/", "name": "usr" })),
+            "/usr"
+        );
+        let r = serde_json::json!({ "parent_path": r"C:\", "name": "a.txt" });
+        assert_eq!(full_path(&r), r"C:\a.txt");
     }
 }
